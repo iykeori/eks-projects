@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # Use the latest version of the Amazon Linux base image
-FROM amazonlinux:2023
+# FROM amazonlinux:2023
+FROM --platform=linux/arm64 amazonlinux:2023
 
 # Avoid interactive prompts (if any)
 ENV TERM=xterm \
@@ -16,6 +17,7 @@ ARG RDS_ENDPOINT
 ARG RDS_DB_NAME
 ARG RDS_DB_USERNAME
 ARG DOMAIN_NAME
+ARG RECORD_NAME
 
 # Use the build argument to set environment variables (NON-SENSITIVE VALUES ONLY)
 ENV GITHUB_USERNAME=$GITHUB_USERNAME
@@ -91,11 +93,18 @@ RUN chmod -R 777 /var/www/html \
 # Update .env variables using BuildKit secret for password
 RUN --mount=type=secret,id=rds_db_password \
     RDS_DB_PASSWORD=$(cat /run/secrets/rds_db_password) && \
-    sed -i "/^APP_URL=/ s|=.*$|=https://${DOMAIN_NAME}/|" .env && \
+    sed -i "/^APP_URL=/ s|=.*$|=https://${RECORD_NAME}.${DOMAIN_NAME}/|" .env && \
     sed -i "/^DB_HOST=/ s|=.*$|=${RDS_ENDPOINT}|" .env && \
     sed -i "/^DB_DATABASE=/ s|=.*$|=${RDS_DB_NAME}|" .env && \
     sed -i "/^DB_USERNAME=/ s|=.*$|=${RDS_DB_USERNAME}|" .env && \
     sed -i "/^DB_PASSWORD=/ s|=.*$|=${RDS_DB_PASSWORD}|" .env
+
+# Trust the RDS certificate and tell Laravel to connect with TLS (MySQL 9.7 requires it)
+RUN mkdir -p /etc/pki/rds && \
+    curl -sS -o /etc/pki/rds/global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem && \
+    (grep -q '^MYSQL_ATTR_SSL_CA=' .env \
+      && sed -i "s|^MYSQL_ATTR_SSL_CA=.*|MYSQL_ATTR_SSL_CA=/etc/pki/rds/global-bundle.pem|" .env \
+      || echo "MYSQL_ATTR_SSL_CA=/etc/pki/rds/global-bundle.pem" >> .env)
 
 # ================================================================
 # Replace the AppServiceProvider.php file
